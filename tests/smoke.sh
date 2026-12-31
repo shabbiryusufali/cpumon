@@ -151,4 +151,24 @@ pass "replay"
 run_daemon 1.5 -i 1 -T journal
 pass "journal target"
 
+# Locales with decimal commas must not leak into JSON/CSV.
+mkdir -p "$TMP/locale"
+if localedef -i de_DE -f UTF-8 "$TMP/locale/de_DE.UTF-8" 2>/dev/null; then
+    LOCPATH="$TMP/locale" LC_ALL=de_DE.UTF-8 "$BIN" --once --format json | has_json || fail "json in a decimal comma locale"
+    LOCPATH="$TMP/locale" LC_ALL=de_DE.UTF-8 "$BIN" --once --format csv > "$TMP/de.csv"
+    [ "$(sed -n 1p "$TMP/de.csv" | tr -cd , | wc -c)" = "$(sed -n 2p "$TMP/de.csv" | tr -cd , | wc -c)" ] || fail "csv in a decimal comma locale"
+    pass "decimal comma locale"
+else
+    echo "skipped - decimal comma locale (no locale data)"
+fi
+
+# A full disk must be reported, not silently ignored.
+if [ -e /dev/full ]; then
+    d="$TMP/logs-full"; mkdir -p "$d"
+    ln -s /dev/full "$d/$(date +%Y-%m-%d).log"
+    timeout -s TERM 1.5 "$BIN" --daemon -i 1 -l "$d" 2> "$TMP/full.err" || true
+    [ "$(grep -c 'cannot write log' "$TMP/full.err")" = 1 ] || fail "full disk not reported once"
+    pass "full disk is reported"
+fi
+
 echo "all smoke tests passed"

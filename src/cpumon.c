@@ -34,6 +34,14 @@
  */
 
 #define _GNU_SOURCE
+/* Compiled on a recent glibc, strtol() and friends turn into __isoc23_*
+ * calls that glibc before 2.38 (Ubuntu 22.04, Debian 12) doesn't have.
+ * Ask for the classic ones, so one package runs on all of them. */
+#include <features.h>
+#undef __GLIBC_USE_C2X_STRTOL
+#define __GLIBC_USE_C2X_STRTOL 0
+#undef __GLIBC_USE_C23_STRTOL
+#define __GLIBC_USE_C23_STRTOL 0
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -137,6 +145,28 @@ static double mono_now(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+/* Samples are due at fixed multiples of the interval, however long each
+ * one takes to collect and write, so they don't drift. After a gap
+ * (suspend, a longer interval from a reload) the schedule starts over. */
+static void next_deadline(double *due, long interval)
+{
+    double now = mono_now();
+    *due += (double)interval;
+    if (*due <= now || *due > now + (double)interval) *due = now + (double)interval;
+}
+
+/* Sleeps for up to a second, or until a signal. 0 once due is reached. */
+static int sleep_towards(double due)
+{
+    double left = due - mono_now();
+    if (left <= 0) return 0;
+    if (left > 1) left = 1;
+    struct timespec ts = { 0, (long)(left * 1e9) };
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec = 1; ts.tv_nsec = 0; }
+    nanosleep(&ts, NULL);
+    return 1;
 }
 
 /* ---------------------------------------------------------------------
@@ -433,6 +463,24 @@ typedef struct {
     char comm[32];
 } TopProc;
 
+/* Any program can set its process name to anything, including terminal
+ * escape sequences and fake log lines. Replaces control characters and
+ * bytes that aren't valid UTF-8 with '?'. */
+static char *sanitize_name(char *str)
+{
+    unsigned char *s = (unsigned char *)str;
+    while (*s) {
+        int n = *s < 0x80 ? 1 : *s >= 0xC2 && *s <= 0xDF ? 2 : (*s & 0xF0) == 0xE0 ? 3 : *s >= 0xF0 && *s <= 0xF4 ? 4 : 0;
+        for (int i = 1; i < n; i++) if ((s[i] & 0xC0) != 0x80) n = 0;
+        if (n == 3 && ((s[0] == 0xE0 && s[1] < 0xA0) || (s[0] == 0xED && s[1] >= 0xA0))) n = 0;
+        if (n == 4 && ((s[0] == 0xF0 && s[1] < 0x90) || (s[0] == 0xF4 && s[1] >= 0x90))) n = 0;
+        if (n == 2 && s[0] == 0xC2 && s[1] < 0xA0) n = 0;      /* C1 controls */
+        if (n == 0 || *s < 0x20 || *s == 0x7F) { *s++ = '?'; continue; }
+        s += n;
+    }
+    return str;
+}
+
 /* Parses the contents of /proc/[pid]/stat. comm is wrapped in parens and
  * may itself contain spaces or parens, so fields are counted from the
  * LAST ')' rather than split naively. */
@@ -447,6 +495,7 @@ static int proc_parse_stat(const char *buf, ProcEntry *e)
     if (len >= sizeof(e->comm)) len = sizeof(e->comm) - 1;
     memcpy(e->comm, lp + 1, len);
     e->comm[len] = '\0';
+    sanitize_name(e->comm);
     unsigned long long utime, stime, start;
     char state;
     /* fields 3..22: state ppid pgrp session tty_nr tpgid flags minflt cminflt
@@ -553,7 +602,7 @@ static long parse_interval(const char *s, char *errbuf, size_t errbuf_len)
     }
     char *end;
     double val = strtod(s, &end);
-    if (end == s || val < 0) {
+    if (end == s || !(val >= 0)) {           /* !(>=) also catches nan */
         snprintf(errbuf, errbuf_len, "invalid interval '%s'", s);
         return -1;
     }
@@ -574,9 +623,12 @@ static long parse_interval(const char *s, char *errbuf, size_t errbuf_len)
             return -1;
         }
     }
-    long secs = (long)(val * mult);
-    if (secs < 1) secs = 1;
-    return secs;
+    double secs = val * (double)mult;
+    if (secs > 366.0 * 86400) {
+        snprintf(errbuf, errbuf_len, "interval '%s' is too long (max 366d)", s);
+        return -1;
+    }
+    return secs < 1 ? 1 : (long)secs;
 }
 
 static void format_interval(long secs, char *buf, size_t buflen)
@@ -876,39 +928,35 @@ typedef struct {
     double alert_threshold;
 } Derived;
 
-static unsigned long long jiffies_total(const CpuJiffies *j)
+/* idle and iowait may go slightly backwards between two reads (the
+ * kernel documents this); an unsigned difference would then be huge. */
+static double jiffies_delta(unsigned long long prev, unsigned long long cur)
 {
-    return j->user + j->nice + j->system + j->idle + j->iowait +
-           j->irq + j->softirq + j->steal;
-    /* guest/guest_nice are already accounted for within user/nice on
-     * modern kernels; excluded here to avoid double counting. */
+    return cur > prev ? (double)(cur - prev) : 0;
 }
 
 static void derive_core(const CpuJiffies *prev, const CpuJiffies *cur, CoreDerived *d)
 {
     memset(d, 0, sizeof(*d));
-    unsigned long long pt = jiffies_total(prev), ct = jiffies_total(cur);
-    if (ct < pt) { d->idle_pct = 100.0; return; } /* counters reset/wrapped */
-    unsigned long long dt = ct - pt;
-    if (dt == 0) { d->idle_pct = 100.0; return; }
+    double user = jiffies_delta(prev->user, cur->user);
+    double nice = jiffies_delta(prev->nice, cur->nice);
+    double sys  = jiffies_delta(prev->system, cur->system);
+    double idle = jiffies_delta(prev->idle, cur->idle);
+    double iow  = jiffies_delta(prev->iowait, cur->iowait);
+    double irq  = jiffies_delta(prev->irq, cur->irq);
+    double soft = jiffies_delta(prev->softirq, cur->softirq);
+    double stl  = jiffies_delta(prev->steal, cur->steal);
+    double dt = user + nice + sys + idle + iow + irq + soft + stl;
+    if (dt <= 0) { d->idle_pct = 100.0; return; }
 
-    unsigned long long duser = cur->user - prev->user;
-    unsigned long long dnice = cur->nice - prev->nice;
-    unsigned long long dsys  = cur->system - prev->system;
-    unsigned long long didle = cur->idle - prev->idle;
-    unsigned long long diow  = cur->iowait - prev->iowait;
-    unsigned long long dirq  = cur->irq - prev->irq;
-    unsigned long long dsoft = cur->softirq - prev->softirq;
-    unsigned long long dstl  = cur->steal - prev->steal;
-
-    d->user_pct    = 100.0 * (double)duser / (double)dt;
-    d->nice_pct    = 100.0 * (double)dnice / (double)dt;
-    d->system_pct  = 100.0 * (double)dsys  / (double)dt;
-    d->idle_pct    = 100.0 * (double)didle / (double)dt;
-    d->iowait_pct  = 100.0 * (double)diow  / (double)dt;
-    d->irq_pct     = 100.0 * (double)dirq  / (double)dt;
-    d->softirq_pct = 100.0 * (double)dsoft / (double)dt;
-    d->steal_pct   = 100.0 * (double)dstl  / (double)dt;
+    d->user_pct    = 100.0 * user / dt;
+    d->nice_pct    = 100.0 * nice / dt;
+    d->system_pct  = 100.0 * sys / dt;
+    d->idle_pct    = 100.0 * idle / dt;
+    d->iowait_pct  = 100.0 * iow / dt;
+    d->irq_pct     = 100.0 * irq / dt;
+    d->softirq_pct = 100.0 * soft / dt;
+    d->steal_pct   = 100.0 * stl / dt;
     d->total_pct   = 100.0 - d->idle_pct;
     if (d->total_pct < 0) d->total_pct = 0;
     if (d->total_pct > 100) d->total_pct = 100;
@@ -1395,7 +1443,6 @@ static void write_text_snapshot(FILE *f, const Derived *d, const HostInfo *h)
     log_two_col(f, "SoftIRQ", soft_s, "Steal", steal_s);
     fputc('\n', f);
 
-    fflush(f);
 }
 
 static void write_json_snapshot(FILE *f, const Derived *d, const HostInfo *h)
@@ -1475,7 +1522,6 @@ static void write_json_snapshot(FILE *f, const Derived *d, const HostInfo *h)
             d->alert_active ? "true" : "false");
     json_num(f, d->alert_threshold > 0 ? d->alert_threshold : NAN, 1);
     fputs("}}\n", f);
-    fflush(f);
 }
 
 #define CSV_FIXED_COLS 27
@@ -1520,7 +1566,6 @@ static void write_csv_row(FILE *f, const Derived *d, const HostInfo *h)
     for (int i = 0; i < d->ncores; i++)
         fprintf(f, ",%.2f", d->core[i].total_pct);
     fputc('\n', f);
-    fflush(f);
 }
 
 /* ---------------------------------------------------------------------
@@ -1849,6 +1894,20 @@ static void journal_emit(const Derived *d, const HostInfo *h)
     free(msg);
 }
 
+/* Pushes a frame out to the log file; says so (once per problem) if that
+ * fails, e.g. because the disk is full. */
+static void log_flush(void)
+{
+    static int last_err = 0;
+    int err = fflush(g_logfile) != 0 ? errno : ferror(g_logfile) ? EIO : 0;
+    if (err && err != last_err) {
+        fprintf(stderr, "%s: warning: cannot write log in '%s': %s\n", PROGNAME, g_logdir, strerror(err));
+        syslog(LOG_ERR, "cannot write log in '%s': %s", g_logdir, strerror(err));
+    }
+    if (err) clearerr(g_logfile);
+    last_err = err;
+}
+
 /* Writes one frame to every configured log target. */
 static void log_frame(const Config *c, const Derived *d, const HostInfo *h)
 {
@@ -1867,6 +1926,7 @@ static void log_frame(const Config *c, const Derived *d, const HostInfo *h)
             default:
                 write_text_snapshot(g_logfile, d, h);
         }
+        log_flush();
     }
     if (c->log_target & TARGET_JOURNAL)
         journal_emit(d, h);
@@ -1905,7 +1965,7 @@ static int alert_process(const Config *c, Derived *d, const HostInfo *h, int fil
             fprintf(g_logfile, "!!! %s %s: %s\n\n", ev == ALERT_RAISED ? "ALERT" : "RECOVERED", ts, msg);
         }
         /* CSV has no room for free-form events; the alert column carries it. */
-        fflush(g_logfile);
+        log_flush();
     }
     return ev;
 }
@@ -2205,6 +2265,7 @@ static int run_plain_watch(const Config *c, const HostInfo *h)
     Derived *d = malloc(sizeof(*d));
     if (!s || !d) { free(s); free(d); return 1; }
     sampler_start(s, c->top_n > 0);
+    double due = mono_now();
 
     while (!g_plain_stop) {
         sampler_frame(s, c, d);
@@ -2279,12 +2340,8 @@ static int run_plain_watch(const Config *c, const HostInfo *h)
 
         if (logging) log_frame(c, d, h);
 
-        long remaining = c->interval_secs;
-        while (remaining > 0 && !g_plain_stop) {
-            long chunk = remaining > 1 ? 1 : remaining;
-            sleep((unsigned int)chunk);
-            remaining -= chunk;
-        }
+        next_deadline(&due, c->interval_secs);
+        while (!g_plain_stop && sleep_towards(due)) ;
         if (g_plain_stop) break;
         sampler_tick(s);
     }
@@ -2960,15 +3017,12 @@ static int run_daemon(Config *cfg, const Cli *cli, int argc, char **argv, const 
     sampler_frame(s, cfg, d);
     alert_process(cfg, d, h, 1);
     log_frame(cfg, d, h);
+    double due = mono_now();
 
     while (!g_stop) {
         /* Sleep in small chunks so SIGTERM/SIGHUP are handled promptly */
-        long remaining = cfg->interval_secs;
-        while (remaining > 0 && !g_stop && !g_reload) {
-            long chunk = remaining > 1 ? 1 : remaining;
-            sleep((unsigned int)chunk);
-            remaining -= chunk;
-        }
+        next_deadline(&due, cfg->interval_secs);
+        while (!g_stop && !g_reload && sleep_towards(due)) ;
         if (g_stop) break;
 
         if (g_reload) {
@@ -3012,6 +3066,7 @@ static int run_daemon(Config *cfg, const Cli *cli, int argc, char **argv, const 
 int main(int argc, char **argv)
 {
     setlocale(LC_ALL, "");
+    setlocale(LC_NUMERIC, "C");             /* "12,5" would break JSON, CSV and /proc parsing */
     g_utf8 = strcmp(nl_langinfo(CODESET), "UTF-8") == 0;
 
     Cli cli;

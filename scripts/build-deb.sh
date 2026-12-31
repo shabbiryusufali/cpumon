@@ -9,17 +9,25 @@
 # apt-utils (for apt-ftparchive).
 #   sudo apt-get install build-essential debhelper libncurses-dev zlib1g-dev pkg-config dpkg-dev apt-utils
 #
-# Usage: ./scripts/build-deb.sh
+# Usage: ./scripts/build-deb.sh [arm64]      (default: this machine\'s architecture)
 set -e
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$HERE"
 
 echo "==> Building package with dpkg-buildpackage"
-dpkg-buildpackage -us -uc -b
+ARCH="${1:-$(dpkg --print-architecture)}"
+if [ "$ARCH" = "$(dpkg --print-architecture)" ]; then
+    dpkg-buildpackage -us -uc -b
+else
+    # Cross-build: needs crossbuild-essential-$ARCH and the :$ARCH -dev
+    # packages. The tests can't run, so build natively first.
+    make clean
+    DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b -d -a"$ARCH"
+    make clean
+fi
 
 VERSION="$(dpkg-parsechangelog -SVersion)"
-ARCH="$(dpkg --print-architecture)"
 DEB="../cpumon_${VERSION}_${ARCH}.deb"
 
 if [ ! -f "$DEB" ]; then
@@ -50,7 +58,7 @@ apt-ftparchive \
     -o APT::FTPArchive::Release::Label=cpumon \
     -o APT::FTPArchive::Release::Suite=stable \
     -o APT::FTPArchive::Release::Codename=stable \
-    -o APT::FTPArchive::Release::Architectures=amd64 \
+    -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
     -o APT::FTPArchive::Release::Description="cpumon flat apt repository" \
     release "$STAGE" > "$HERE/Release"
 

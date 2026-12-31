@@ -58,6 +58,10 @@ static void test_parse_interval(void)
     CHECK(parse_interval("-5", err, sizeof(err)) == -1);
     CHECK(parse_interval("5x", err, sizeof(err)) == -1);
     CHECK(parse_interval("5mm", err, sizeof(err)) == -1);
+    CHECK(parse_interval("nan", err, sizeof(err)) == -1);
+    CHECK(parse_interval("inf", err, sizeof(err)) == -1);
+    CHECK(parse_interval("1e300d", err, sizeof(err)) == -1);
+    CHECK(parse_interval("366d", err, sizeof(err)) == 366L * 86400);
 }
 
 static void test_format_interval_duration(void)
@@ -131,6 +135,15 @@ static void test_derive_core(void)
     derive_core(&b, &a, &d);                 /* counters went backwards */
     CHECK_NEAR(d.idle_pct, 100.0);
     CHECK_NEAR(d.total_pct, 0.0);
+
+    /* only iowait went back a little, which the kernel does: the rest
+     * must still add up to 100% */
+    CpuJiffies c = { 200, 10, 70, 890, 57, 5, 5, 10, 0, 0 };
+    derive_core(&b, &c, &d);
+    CHECK_NEAR(d.user_pct, 40.0);
+    CHECK_NEAR(d.idle_pct, 60.0);
+    CHECK_NEAR(d.iowait_pct, 0.0);
+    CHECK_NEAR(d.total_pct, 40.0);
 }
 
 static void test_derive_matches_cores_by_id(void)
@@ -209,6 +222,10 @@ static void test_proc_parse_stat(void)
     CHECK(e.state == 'S');
     CHECK(e.ticks == 325);
     CHECK(e.start == 99999);
+    CHECK(proc_parse_stat("7 (a\033[2J\n!!! ALERT\xff) R 1 1 1 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 5 0 0", &e) == 0);
+    CHECK_STR(e.comm, "a?[2J?!!! ALERT?");
+    CHECK(proc_parse_stat("8 (caf\xc3\xa9) R 1 1 1 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 5 0 0", &e) == 0);
+    CHECK_STR(e.comm, "caf\xc3\xa9");
     CHECK(proc_parse_stat("1234 no parens", &e) == -1);
     CHECK(proc_parse_stat("1 (x)", &e) == -1);
 }
@@ -587,6 +604,17 @@ static void test_gzip_and_replay(void)
     rmdir(dir);
 }
 
+static void test_deadlines(void)
+{
+    double now = mono_now(), due = now - 0.4;
+    next_deadline(&due, 1);                  /* on schedule: a fixed step */
+    CHECK_NEAR(due, now + 0.6);
+    due = now - 500;
+    next_deadline(&due, 10);                 /* long gap: start over */
+    CHECK(due >= now + 10 && due < now + 11);
+    CHECK(sleep_towards(now) == 0);
+}
+
 int main(void)
 {
     setenv("TZ", "UTC", 1);
@@ -595,6 +623,7 @@ int main(void)
     test_format_interval_duration();
     test_parse_when();
     test_derive_core();
+    test_deadlines();
     test_derive_matches_cores_by_id();
     test_parse_cpu_line();
     test_psi_parse();

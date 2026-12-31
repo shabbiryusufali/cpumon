@@ -1,19 +1,19 @@
-Architectures: amd64
+Architectures: amd64 arm64
 Codename: stable
-Date: Tue, 22 Sep 2026 19:54:56 +0000
+Date: Thu, 31 Dec 2026 21:55:54 +0000
 Description: cpumon flat apt repository
 Label: cpumon
 Origin: cpumon
 Suite: stable
 MD5Sum:
- 18e57e4e0d3d8864843d634a4307b526             2746 Packages
- af4e72491c3f287bf313ddb3eaed4c72             1151 Packages.gz
+ 96bffb7934cf177c58e5918142d47a16             5792 Packages
+ 94b9f2c9023174bdeb98d18ac74e9a23             1413 Packages.gz
 SHA1:
- 8b5df4e01538acca0131961051deaa5cf137b9af             2746 Packages
- 67ec26b075c87d54596812f83b17ced49632253e             1151 Packages.gz
+ 49e931f8d727581156185f7ad5025ea9058d943d             5792 Packages
+ 0f7f45c0239070bde00be26321b1649ca5ab697c             1413 Packages.gz
 SHA256:
- 2a938cfaa4107110e351a942f9852ed1487d2766ead48e0fea7ef993bd7594ea             2746 Packages
- ead8c2ae51818088b0d483566990e439af2534742642fc5fa6c2e72f73d36693             1151 Packages.gz
+ d13424887a12c05784d3a3486c7a6cf8bd4186aa034512d51dc6cc61f25a0899             5792 Packages
+ 4cbddb54887f9c4733e3aa85945260b04c8002552d2dffe355c6e0133e372514             1413 Packages.gz
 SHA512:
- 0f1ee12d717427ec1ab0adc52a5bcef6f6650aeb717e04a536a069b716596f5f64b1cb2192fa04dd5820da61c9b21edae438336f6e3d71acd67c0903fb2f729b             2746 Packages
- 451798e8d033e6b1a73b58141043cbde0fc511ad3dc54da9aa25038bb77dbbf854aa3dce521c93aec8979e791aa01f7f335ef70f8d6e570ea7898b2868042a4c             1151 Packages.gz
+ 4523c5c4a176e4615271e8b13804c0441bb520614969e7dfb0a4ee7c5cdf80b34f4d77ff59750d1d9f9b61397a7d952449770d6417073808f7c8bdcf7973c28e             5792 Packages
+ a8317d3ab4386e4eedf2e85d6b49e5d9006bb1537ff8880c1bd1d6ec392a5478f6328e71670162dc94121ad23a65f0467b2fd973954b3b3adfe8853bd48c60ba             1413 Packages.gz

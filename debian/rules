@@ -20,3 +20,7 @@ endif
 override_dh_auto_clean:
 	dh_auto_clean
 	$(RM) cpumon tests/test_cpumon
+
+# xz, because older dpkg versions can't unpack Ubuntu's default (zstd).
+override_dh_builddeb:
+	dh_builddeb -- -Zxz
