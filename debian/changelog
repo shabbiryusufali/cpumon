@@ -1,3 +1,21 @@
+cpumon (1.2-1) unstable; urgency=medium
+
+  * Fix broken JSON and CSV (and unreadable /proc numbers) in locales that
+    write decimals with a comma, such as de_DE.
+  * Process names are cleaned before they are shown or logged: a program
+    could put terminal escape codes or fake log lines in its name.
+  * "nan" and "inf" are no longer accepted as intervals, nor is anything over
+    366 days.
+  * Packages now also install on Ubuntu 22.04 and Debian 12 (they needed
+    glibc 2.38), and are built for arm64 too.
+  * Fix nonsense percentages when the kernel's idle or iowait counter goes
+    slightly backwards, which it is allowed to do.
+  * Report it when the log can't be written, e.g. because the disk is full.
+  * Fixed sampling schedule: the daemon and --plain no longer drift by the
+    time each sample takes.
+
+ -- Shabbir Yusufali <shabyusufali@gmail.com>  Thu, 31 Dec 2026 21:55:41 +0000
+
 cpumon (1.1-1) unstable; urgency=medium
 
   * New: top CPU-consuming processes, per-core frequency, CPU temperature

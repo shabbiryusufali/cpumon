@@ -26,6 +26,12 @@ Log files older than a configurable retention window (**30 days by
 default**) are deleted automatically, and older files can be gzip-compressed
 — see [Log retention and compression](#log-retention-and-compression).
 
+Part of [general-monitors](https://github.com/shabbiryusufali/general-monitors):
+one apt source and one package for cpumon and its siblings [memmon](https://github.com/shabbiryusufali/memmon-apt),
+[netmon](https://github.com/shabbiryusufali/netmon), [gpumon](https://github.com/shabbiryusufali/gpumon),
+[diskmon](https://github.com/shabbiryusufali/diskmon), [usbmon](https://github.com/shabbiryusufali/usbmon) and
+[sensormon](https://github.com/shabbiryusufali/sensormon).
+
 ## Project layout
 
 ```
@@ -46,12 +52,14 @@ pool/, Packages, Packages.gz   The flat apt repository served from this repo
 ## Install via apt (recommended)
 
 This repo doubles as a flat apt repository (`pool/`, `Packages`, `Packages.gz`
-at the root). Once it's hosted somewhere apt can reach over HTTP(S) — see
-[PACKAGING.md](PACKAGING.md) for hosting options — point apt at it and
-install/upgrade normally:
+at the root). Packages are for amd64 and arm64, Ubuntu 22.04 / Debian 12 or
+later. Point apt at it and install/upgrade normally (or use
+[general-monitors](https://github.com/shabbiryusufali/general-monitors) to get
+all the monitors from one source; [PACKAGING.md](PACKAGING.md) has other
+hosting options):
 
 ```bash
-echo "deb [trusted=yes] https://<wherever-you-host-this-repo>/ ./" | \
+echo "deb [trusted=yes] https://raw.githubusercontent.com/shabbiryusufali/cpumon/main/ ./" | \
     sudo tee /etc/apt/sources.list.d/cpumon.list
 sudo apt update
 sudo apt install cpumon
